@@ -1,0 +1,4 @@
+{"name":"sasis-cave","private":true,"version":"2.0.0","type":"module","engines":{"node":">=18"},
+"scripts":{"dev":"vite","start":"vite build && node server.js","serve":"node server.js","build":"vite build","preview":"vite preview","check:images":"node scripts/check-images.mjs"},
+"dependencies":{"express":"4.21.2","react":"18.3.1","react-dom":"18.3.1","three":"0.169.0","@react-three/fiber":"8.17.10","framer-motion":"11.11.17","@fontsource/fraunces":"5.1.0","@fontsource/nunito":"5.1.0"},
+"devDependencies":{"vite":"5.4.11","@vitejs/plugin-react":"4.3.4"}}

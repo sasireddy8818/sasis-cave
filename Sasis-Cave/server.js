@@ -1,0 +1,63 @@
+import express from 'express'; import fs from 'fs'; import path from 'path'; import {randomUUID,randomBytes} from 'crypto';
+import {MENU,fee} from './shared/menu.js';
+const FILE=process.env.DB_FILE||'data/db.json', KEY=process.env.ADMIN_KEY||randomBytes(5).toString('hex');
+fs.mkdirSync(path.dirname(FILE),{recursive:true});
+let db={menu:MENU,orders:[],reviews:[]};
+if(fs.existsSync(FILE))db={...db,...JSON.parse(fs.readFileSync(FILE))};
+// Keep names, photos and categories in sync with shared/menu.js; keep any price or sold-out changes made in the kitchen.
+const old=new Map(db.menu.map(m=>[m.id,m]));
+db.menu=MENU.map(m=>old.has(m.id)?{...m,price:old.get(m.id).price,available:old.get(m.id).available}:m);
+const save=()=>{fs.writeFileSync(FILE+'.tmp',JSON.stringify(db,null,1));fs.renameSync(FILE+'.tmp',FILE)};
+save();
+const app=express(); app.use(express.json({limit:'10kb'}));
+if(process.env.TRUST_PROXY)app.set('trust proxy',1);
+const bad=(res,error,code=400)=>res.status(code).json({error});
+const admin=(req,res,next)=>req.get('x-admin-key')===KEY?next():bad(res,'Wrong passcode',401);
+app.get('/api/menu',(q,res)=>res.json(db.menu));
+app.post('/api/orders',(req,res)=>{
+ const {name,phone,address,pin,items}=req.body||{};
+ const text=(v,n)=>typeof v==='string'&&v.trim().length>0&&v.length<=n;
+ if(!text(name,60)||!text(address,300)||!/^[6-9]\d{9}$/.test(phone)||!/^[1-9]\d{5}$/.test(pin))return bad(res,'Check your name, mobile number, address and PIN code');
+ if(!Array.isArray(items)||!items.length||items.length>30)return bad(res,'Your cart is empty');
+ const lines=[];
+ for(const i of items){const m=db.menu.find(x=>x.id===i?.id);
+  if(!m||!m.available)return bad(res,'A dish in your cart is sold out. Remove it and try again');
+  if(!Number.isInteger(i.qty)||i.qty<1||i.qty>20)return bad(res,'Quantity must be 1 to 20');
+  lines.push({id:m.id,name:m.name,price:m.price,qty:i.qty})}
+ const sub=lines.reduce((s,l)=>s+l.price*l.qty,0);
+ const order={id:randomUUID(),at:new Date().toISOString(),name,phone,address,pin,lines,total:sub+fee(sub),step:0,cancelled:false};
+ db.orders.unshift(order);save();res.status(201).json({id:order.id,total:order.total});
+});
+app.get('/api/orders/:id',(req,res)=>{const o=db.orders.find(x=>x.id===req.params.id);
+ o?res.json({id:o.id,total:o.total,step:o.step,cancelled:o.cancelled}):bad(res,'Order not found',404)});
+// Customer reviews: stored in the same data file as orders, so they persist across restarts.
+const hits=new Map();
+app.get('/api/reviews',(q,res)=>res.json(db.reviews.slice(0,200)));
+app.post('/api/reviews',(req,res)=>{
+ const now=Date.now(),recent=(hits.get(req.ip)||[]).filter(t=>now-t<36e5);
+ if(recent.length>=5)return bad(res,'Too many reviews from this device. Try again in an hour',429);
+ const {name,rating,comment}=req.body||{};
+ if(typeof name!=='string'||!name.trim()||name.trim().length>40)return bad(res,'Enter your name (up to 40 characters)');
+ if(!Number.isInteger(rating)||rating<1||rating>5)return bad(res,'Choose 1 to 5 stars');
+ if(typeof comment!=='string'||comment.trim().length<3||comment.trim().length>500)return bad(res,'Write a review of 3 to 500 characters');
+ const r={id:randomUUID(),at:new Date().toISOString(),name:name.trim(),rating,comment:comment.trim()};
+ db.reviews.unshift(r);if(db.reviews.length>500)db.reviews.length=500;save();hits.set(req.ip,[...recent,now]);res.status(201).json(r);
+});
+app.get('/api/admin/orders',admin,(q,res)=>res.json(db.orders));
+app.patch('/api/admin/orders/:id',admin,(req,res)=>{const o=db.orders.find(x=>x.id===req.params.id);
+ if(!o)return bad(res,'Order not found',404);
+ const {step,cancelled}=req.body;
+ if([0,1,2,3].includes(step))o.step=step; if(typeof cancelled==='boolean')o.cancelled=cancelled;
+ save();res.json(o)});
+app.patch('/api/admin/menu/:id',admin,(req,res)=>{const m=db.menu.find(x=>x.id===req.params.id);
+ if(!m)return bad(res,'Dish not found',404);
+ const {price,available}=req.body;
+ if(Number.isInteger(price)&&price>0)m.price=price; if(typeof available==='boolean')m.available=available;
+ save();res.json(m)});
+app.delete('/api/admin/reviews/:id',admin,(req,res)=>{const n=db.reviews.length;
+ db.reviews=db.reviews.filter(r=>r.id!==req.params.id);
+ if(db.reviews.length===n)return bad(res,'Review not found',404);save();res.json({ok:true})});
+app.use(express.static('dist'));
+app.get('/admin',(q,res)=>res.sendFile('index.html',{root:'dist'}));
+const port=process.env.PORT||3001;
+app.listen(port,()=>console.log(`Shop: http://localhost:${port}\nKitchen: http://localhost:${port}/admin\nPasscode: ${KEY}`));
